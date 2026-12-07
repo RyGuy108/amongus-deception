@@ -10,12 +10,12 @@ The [benchmark](benchmark/README.md) separates controlled cases from natural tra
 
 ## Run locally
 
-For the CPU test suite, clone the repository and use Python 3.10 or 3.11.
+Use Python 3.12 for the CPU test suite. The tests for the evaluation code also require scikit-learn.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements-core.txt
+python -m pip install -r requirements-core.txt 'scikit-learn==1.9.0'
 python -m pytest
 ```
 
