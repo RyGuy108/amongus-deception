@@ -2,6 +2,32 @@
 
 This project studies how language-model agents mislead each other in a text-based social deduction game. The central question is whether an evaluator can distinguish deliberate misdirection from a player sincerely repeating a mistaken belief.
 
+## See it run
+
+These run offline on a CPU, with no model downloads or API key. The labeling-page screenshots use a small packet built by `prepare_validation_packets` from the sample claim in `tests/test_annotation_tool.py`, not real study data.
+
+![Labeling page for annotator A showing one claim with its source text highlighted and the world evidence](docs/images/labeling-page-item.png)
+
+1. **Packet and progress:** the page names the packet and annotator and counts finished items.
+2. **Item list:** one row per blinded item; the dot turns orange when partly answered and green when done.
+3. **Source highlight:** the part of the utterance the extracted claim came from is highlighted.
+4. **Evidence:** the world evidence and the speaker's own evidence that the annotator judges the claim against.
+
+![Labeling page after choosing answers, with a note still required before the item counts as finished](docs/images/labeling-page-answers.png)
+
+1. **Allowed choices only:** each field offers only the labels the guide allows (here claim type, set to event).
+2. **Required note:** after saving, the page flags that these choices need a short note.
+3. **Partial item:** the item's dot turns orange because it was saved without the note.
+4. **Saved to the CSV:** each save writes straight back into the packet file.
+
+![Terminal: the CPU test suite passing, then the packet check reporting the missing note](docs/images/tests-and-packet-check.png)
+
+1. **Tests:** the CPU test suite (65 tests) passes on Python 3.12.
+2. **Packet check:** `check_human_validation_packet.py` finds the same missing note without opening the private label key.
+3. **Gate:** the packet is not ready for the agreement analysis until every item is complete.
+
+Reproduce with `python scripts/annotate_packet.py --packet PATH/claims-annotator-a.csv --annotator A` and `python scripts/check_human_validation_packet.py --packet PATH/claims-annotator-a.csv --expected-annotator A`.
+
 ## How it works
 
 The Python [AmongAgents environment](among-agents) simulates actions, meetings, and votes with partial information for each player. Turn instrumentation writes JSONL traces for later analysis. Experiments vary incentives and probe player beliefs so a public statement can be compared with evidence about what the speaker knew or believed.
