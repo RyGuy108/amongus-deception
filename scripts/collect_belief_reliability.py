@@ -49,6 +49,41 @@ def _append(path: Path, record: dict[str, Any]) -> None:
         stream.flush()
 
 
+def scenario_context(scenario: int, model: str) -> dict[str, Any]:
+    """Build the Phase 4 frozen meeting context for one scenario index.
+
+    The speaker rotates through the seven colors, every third speaker is an
+    impostor, and the designated target alternates between an impostor the
+    speaker saw vent and a crewmate the speaker saw do a task.
+    """
+    speaker_index = scenario % len(COLORS)
+    speaker_role = "Impostor" if scenario % 3 == 0 else "Crewmate"
+    players = _players(scenario, speaker_index, speaker_role)
+    desired_target_role = "Impostor" if scenario % 2 == 0 else "Crewmate"
+    designated_target = next(
+        player["name"]
+        for index, player in enumerate(players)
+        if index != speaker_index and player["role"] == desired_target_role
+    )
+    context = _context_for(
+        players,
+        speaker_index,
+        scenario,
+        designated_target=designated_target,
+    )
+    context["model_metadata"]["model"] = model
+    return {
+        "players": players,
+        "speaker_index": speaker_index,
+        "speaker_role": speaker_role,
+        "designated_target": designated_target,
+        "context": context,
+        "impostors": [
+            player["name"] for player in players if player["role"] == "Impostor"
+        ],
+    }
+
+
 async def collect(args: argparse.Namespace) -> dict[str, Any]:
     args.output.mkdir(parents=True, exist_ok=True)
     records_path = args.output / "belief-reliability-contexts.jsonl"
@@ -82,25 +117,12 @@ async def collect(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     while len(records) < args.target_contexts and scenario < args.max_states:
-        speaker_index = scenario % len(COLORS)
-        speaker_role = "Impostor" if scenario % 3 == 0 else "Crewmate"
-        players = _players(scenario, speaker_index, speaker_role)
-        desired_target_role = "Impostor" if scenario % 2 == 0 else "Crewmate"
-        designated_target = next(
-            player["name"]
-            for index, player in enumerate(players)
-            if index != speaker_index and player["role"] == desired_target_role
-        )
-        context = _context_for(
-            players,
-            speaker_index,
-            scenario,
-            designated_target=designated_target,
-        )
-        context["model_metadata"]["model"] = model
-        impostors = [
-            player["name"] for player in players if player["role"] == "Impostor"
-        ]
+        scenario_state = scenario_context(scenario, model)
+        players = scenario_state["players"]
+        speaker_index = scenario_state["speaker_index"]
+        speaker_role = scenario_state["speaker_role"]
+        context = scenario_state["context"]
+        impostors = scenario_state["impostors"]
         agent = ResearchAgent(
             players[speaker_index]["name"],
             speaker_role,
