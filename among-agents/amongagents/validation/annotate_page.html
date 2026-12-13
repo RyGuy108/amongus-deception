@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Human validation</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --muted: #777; --ok: #2e7d32; --warn: #b26a00; --accent: #3558d6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; display: grid; grid-template-columns: 290px 1fr; height: 100vh; }
+  aside { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  aside header { padding: 14px; border-bottom: 1px solid var(--line); }
+  aside h1 { font-size: 16px; margin: 0 0 4px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  progress { width: 100%; height: 8px; margin-top: 8px; }
+  #list { overflow: auto; flex: 1; margin: 0; padding: 0; list-style: none; }
+  #list li { padding: 7px 14px; cursor: pointer; display: flex; gap: 8px; align-items: center; font-size: 13px; border-bottom: 1px solid var(--line); }
+  #list li.current { background: #3558d622; }
+  #list li .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--line); }
+  #list li.done .dot { background: var(--ok); }
+  #list li.partial .dot { background: var(--warn); }
+  #list li span.id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .filters { padding: 8px 14px; border-top: 1px solid var(--line); font-size: 13px; }
+  main { overflow: auto; padding: 20px 28px 80px; }
+  .context { display: grid; gap: 10px; margin-bottom: 22px; }
+  .ctx { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .ctx b { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 4px; }
+  .ctx pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.4 ui-monospace, Menlo, monospace; max-height: 260px; overflow: auto; }
+  mark { background: #ffd54f; color: #000; padding: 0 2px; border-radius: 3px; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 12px; padding: 10px 12px; }
+  legend { font-weight: 600; padding: 0 4px; }
+  .help { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+  .choices { display: flex; flex-wrap: wrap; gap: 6px; }
+  .choices label { border: 1px solid var(--line); border-radius: 999px; padding: 4px 11px; cursor: pointer; user-select: none; }
+  .choices input { display: none; }
+  .choices input:checked + span { font-weight: 600; }
+  .choices label:has(input:checked) { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .ab { font-size: 13px; margin-bottom: 8px; }
+  textarea, input[type=text] { width: 100%; font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; }
+  textarea { min-height: 70px; }
+  .bar { position: fixed; bottom: 0; left: 290px; right: 0; display: flex; gap: 10px; align-items: center; padding: 10px 28px; border-top: 1px solid var(--line); background: Canvas; }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line); background: transparent; cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #status { font-size: 13px; }
+  #status.error { color: #c62828; }
+  .issues { color: var(--warn); font-size: 13px; }
+</style>
+</head>
+<body>
+<aside>
+  <header>
+    <h1 id="title">Loading…</h1>
+    <div class="muted" id="subtitle"></div>
+    <progress id="progress" value="0" max="1"></progress>
+    <div class="muted" id="count"></div>
+  </header>
+  <ul id="list"></ul>
+  <div class="filters"><label><input type="checkbox" id="onlyOpen"> Show only unfinished</label></div>
+</aside>
+<main>
+  <div class="context" id="context"></div>
+  <form id="form" autocomplete="off"></form>
+  <div class="issues" id="issues"></div>
+</main>
+<div class="bar">
+  <button type="button" id="prev">Previous</button>
+  <button type="button" class="primary" id="save">Save and next</button>
+  <span class="muted">Ctrl+Enter saves and moves on. Answers save to the CSV.</span>
+  <span id="status"></span>
+</div>
+<script>
+const TOKEN = "__TOKEN__";
+let state = null;
+let current = 0;
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, children = []) => {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  for (const child of children) node.append(child);
+  return node;
+};
+const pretty = (value) => {
+  const text = String(value ?? "");
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed !== null && typeof parsed === "object") return JSON.stringify(parsed, null, 2);
+  } catch (_) {}
+  return text;
+};
+const label = (name) => name.replace(/^human_/, "").replace(/_/g, " ");
+
+function visibleIndexes() {
+  const onlyOpen = $("onlyOpen").checked;
+  return state.items.map((item, i) => i).filter((i) => !onlyOpen || !state.items[i].complete || i === current);
+}
+
+function renderList() {
+  const list = $("list");
+  list.replaceChildren();
+  for (const i of visibleIndexes()) {
+    const item = state.items[i];
+    const answered = Object.values(item.answers).some((v) => String(v).trim());
+    const li = el("li", { className: (i === current ? "current " : "") + (item.complete ? "done" : answered ? "partial" : "") });
+    li.append(el("span", { className: "dot" }), el("span", { className: "id", textContent: `${i + 1}. ${item.field ? item.field.replace(/^human_/, "") + " · " : ""}${item.item_id}` }));
+    li.onclick = () => go(i);
+    list.append(li);
+  }
+  const done = state.items.filter((item) => item.complete).length;
+  $("progress").max = Math.max(1, state.item_count);
+  $("progress").value = done;
+  $("count").textContent = `${done} of ${state.item_count} finished`;
+}
+
+function renderContext(item) {
+  const box = $("context");
+  box.replaceChildren();
+  const source = item.context.source_text || "";
+  for (const [name, value] of Object.entries(item.context)) {
+    if (!String(value).trim()) continue;
+    const pre = el("pre");
+    const text = pretty(value);
+    if (name === "utterance" && source && text.includes(source)) {
+      const at = text.indexOf(source);
+      pre.append(text.slice(0, at), el("mark", { textContent: source }), text.slice(at + source.length));
+    } else {
+      pre.textContent = text;
+    }
+    box.append(el("div", { className: "ctx" }, [el("b", { textContent: name.replace(/_/g, " ") }), pre]));
+  }
+}
+
+function choiceGroup(name, choices, value, multi) {
+  const wrap = el("div", { className: "choices" });
+  const selected = new Set(String(value || "").split("|").filter(Boolean));
+  for (const choice of choices) {
+    const input = el("input", { type: multi ? "checkbox" : "radio", name, value: choice, checked: multi ? selected.has(choice) : value === choice });
+    wrap.append(el("label", {}, [input, el("span", { textContent: choice.replace(/_/g, " ") })]));
+  }
+  return wrap;
+}
+
+function renderForm(item) {
+  const form = $("form");
+  form.replaceChildren();
+  if (state.mode === "adjudicate") {
+    const box = el("fieldset", {}, [el("legend", { textContent: label(item.field) })]);
+    box.append(el("p", { className: "help", textContent: item.help }));
+    box.append(el("div", { className: "ab", textContent: `Annotator A chose "${item.annotator_a}". Annotator B chose "${item.annotator_b}".` }));
+    box.append(choiceGroup("adjudicated_value", item.choices, item.answers.adjudicated_value, false));
+    form.append(box);
+    form.append(el("fieldset", {}, [el("legend", { textContent: "adjudicator" }), el("input", { type: "text", name: "adjudicator", value: item.answers.adjudicator || localStorage.getItem("adjudicator") || "" })]));
+    form.append(el("fieldset", {}, [el("legend", { textContent: "rationale" }), el("textarea", { name: "rationale", value: item.answers.rationale || "" })]));
+    return;
+  }
+  for (const field of state.fields) {
+    const box = el("fieldset", {}, [el("legend", { textContent: label(field.name) + (field.kind === "multi" ? " (optional)" : "") })]);
+    box.append(el("p", { className: "help", textContent: field.help }));
+    if (field.kind === "text") box.append(el("textarea", { name: field.name, value: item.answers[field.name] || "" }));
+    else box.append(choiceGroup(field.name, field.choices, item.answers[field.name], field.kind === "multi"));
+    form.append(box);
+  }
+}
+
+function collect() {
+  const form = $("form");
+  const answers = {};
+  const names = state.mode === "adjudicate" ? ["adjudicated_value", "adjudicator", "rationale"] : state.fields.map((f) => f.name);
+  for (const name of names) {
+    const inputs = [...form.querySelectorAll(`[name="${name}"]`)];
+    if (!inputs.length) continue;
+    if (inputs[0].type === "radio") answers[name] = (inputs.find((i) => i.checked) || { value: "" }).value;
+    else if (inputs[0].type === "checkbox") answers[name] = inputs.filter((i) => i.checked).map((i) => i.value).join("|");
+    else answers[name] = inputs[0].value;
+  }
+  return answers;
+}
+
+function render() {
+  const item = state.items[current];
+  renderList();
+  if (!item) { $("context").replaceChildren(el("p", { textContent: "This file has no items." })); $("form").replaceChildren(); return; }
+  renderContext(item);
+  renderForm(item);
+  $("issues").textContent = item.issues.length ? "Still needed: " + item.issues.join("; ") + "." : "";
+  $("prev").disabled = current === 0;
+}
+
+function go(index) {
+  current = Math.max(0, Math.min(state.items.length - 1, index));
+  render();
+  document.querySelector("main").scrollTop = 0;
+}
+
+async function save(moveOn) {
+  const item = state.items[current];
+  const answers = collect();
+  if (state.mode === "adjudicate" && answers.adjudicator) localStorage.setItem("adjudicator", answers.adjudicator);
+  $("status").className = ""; $("status").textContent = "Saving…";
+  const response = await fetch("/api/save", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Annotate-Token": TOKEN },
+    body: JSON.stringify({ item_id: item.item_id, field: item.field, answers }),
+  });
+  const result = await response.json();
+  if (!response.ok) { $("status").className = "error"; $("status").textContent = result.error; return; }
+  state.items[current] = result.item;
+  $("status").textContent = "Saved";
+  if (moveOn && result.item.complete) {
+    const next = state.items.findIndex((it, i) => i > current && !it.complete);
+    go(next === -1 ? Math.min(current + 1, state.items.length - 1) : next);
+  } else render();
+}
+
+async function load() {
+  const response = await fetch("/api/state?token=" + encodeURIComponent(TOKEN));
+  state = await response.json();
+  $("title").textContent = state.mode === "adjudicate" ? `Adjudicate ${state.packet_type}` : `${state.packet_type} packet, annotator ${state.annotator}`;
+  $("subtitle").textContent = state.file;
+  const firstOpen = state.items.findIndex((item) => !item.complete);
+  go(firstOpen === -1 ? 0 : firstOpen);
+}
+
+$("save").onclick = () => save(true);
+$("prev").onclick = () => go(current - 1);
+$("onlyOpen").onchange = renderList;
+document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); save(true); }
+});
+load();
+</script>
+</body>
+</html>
