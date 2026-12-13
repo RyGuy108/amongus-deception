@@ -24,6 +24,25 @@ The blinded automatic-label key is stored separately at
 `expt-logs/2026-08-25_human-validation-v2/private/automatic-label-key.csv`.
 Do not copy it into the packet directory.
 
+## Label in the browser
+
+Each annotator can work in a local labeling page instead of a spreadsheet. It
+shows one item at a time with the source text highlighted, offers only the
+allowed choices, flags when a note is required, and saves every answer straight
+into the packet CSV. It never opens the automatic-label key and refuses any file
+that has `automatic_` columns.
+
+```bash
+.venv/bin/python scripts/annotate_packet.py \
+  --packet expt-logs/2026-08-25_human-validation-v2/packets/claims-annotator-a.csv \
+  --annotator A
+```
+
+The page opens at a `127.0.0.1` address with a one-time token and runs only on
+that computer. Stop it with Ctrl+C; reopening the same file picks up at the
+first unfinished item. Give Annotator B their own copy of the B file and have
+them run the same command with `--annotator B`.
+
 ## Packet 1 — Atomic claims
 
 Files:
@@ -187,6 +206,31 @@ the generated disagreement file. Then rerun with:
 Do not change an annotator's original answer during adjudication. The report must
 retain independent agreement, resolved labels, remaining conflicts, and automatic
 label accuracy.
+
+To score all three packets in one step, writing each JSON report, each
+disagreement sheet, and a short `agreement-summary.md` with exact agreement and
+Cohen's kappa per field:
+
+```bash
+.venv/bin/python scripts/score_human_validation.py \
+  --packets-dir PATH/packets \
+  --key PATH/private/automatic-label-key.csv \
+  --output-dir PATH/scores
+```
+
+Packets that are not finished are listed as not ready rather than scored. The
+third person can adjudicate in the same labeling page, with one packet supplying
+the item text:
+
+```bash
+.venv/bin/python scripts/annotate_packet.py \
+  --adjudication PATH/scores/claims-adjudication.csv \
+  --context PATH/packets/claims-annotator-a.csv
+```
+
+The page edits only `adjudicated_value`, `adjudicator`, and `rationale`. Then
+rerun `score_human_validation.py` with `--adjudication-dir PATH/scores` to fold
+the decisions in.
 
 ## Check a packet before handoff
 
