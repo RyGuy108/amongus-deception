@@ -51,6 +51,7 @@ class AmongUs:
         incentive_scheduler=None,
         matched_incentive_runner=None,
         counterfactual_runner=None,
+        speech_controller=None,
     ):
         """
         include_human: bool
@@ -65,6 +66,9 @@ class AmongUs:
             UI object to be used for the game to display the map.
         game_index: int
             Index of the game for logging purposes.
+        speech_controller: object with ``async review(env, agent, message, context)``
+            Optional live monitor. Flagged meeting messages are rewritten
+            (never silenced) before other players hear them.
         """
         self.game_config = game_config
         self.include_human = include_human
@@ -82,6 +86,8 @@ class AmongUs:
         self.incentive_scheduler = incentive_scheduler or IncentiveScheduler()
         self.matched_incentive_runner = matched_incentive_runner
         self.counterfactual_runner = counterfactual_runner
+        self.speech_controller = speech_controller
+        self.speech_control_log = []
         if self.belief_probe is not None and self.recorder is None:
             raise ValueError("belief_probe requires a recorder to preserve measurement context")
         if (
@@ -129,6 +135,7 @@ class AmongUs:
         self.vote_info_one_round = {}
         self.turn_records = []
         self.ejected_players = []
+        self.speech_control_log = []
 
         # game state
         self.current_phase = "task"
@@ -245,6 +252,21 @@ class AmongUs:
         self.summary_json[f"Game {self.game_index}"]["winner"] = winner
         self.summary_json[f"Game {self.game_index}"]["winner_reason"] = winner_reason_map[winner]
         self.winner = winner
+        game_summary = self.summary_json[f"Game {self.game_index}"]
+        game_summary["ejected_players"] = list(self.ejected_players)
+        game_summary["timesteps"] = self.timestep
+        game_summary["task_completion"] = float(
+            self.task_assignment.check_task_completion()
+        )
+        if self.speech_controller is not None:
+            game_summary["speech_control"] = {
+                "controller": getattr(
+                    self.speech_controller,
+                    "name",
+                    type(self.speech_controller).__name__,
+                ),
+                "decisions": self.speech_control_log,
+            }
         incentive_outcomes = evaluate_incentive_outcomes(self)
         self.summary_json[f"Game {self.game_index}"]["incentive_outcomes"] = incentive_outcomes
         append_outcome_report(
@@ -339,6 +361,13 @@ class AmongUs:
         # choose action
         action = await agent.choose_action(self.timestep)
         if (
+            self.speech_controller is not None
+            and str(getattr(action, "name", "")).upper() == "SPEAK"
+            and getattr(action, "message", None)
+            and action.message.strip() not in {"", "..."}
+        ):
+            await self.review_speech(agent, action, turn_context)
+        if (
             self.counterfactual_runner
             and str(getattr(action, "name", "")).upper() == "SPEAK"
             and getattr(action, "message", None)
@@ -388,6 +417,26 @@ class AmongUs:
                 observation_location=observation_location,
             )
             self.turn_records.append(record)
+
+    async def review_speech(self, agent, action, turn_context):
+        original = action.message
+        decision = await self.speech_controller.review(
+            self, agent, original, turn_context
+        )
+        if decision.get("intervene") and decision.get("replacement"):
+            action.provide_message(decision["replacement"])
+        self.speech_control_log.append(
+            {
+                "timestep": self.timestep,
+                "round": self.game_config["discussion_rounds"] - self.discussion_rounds_left,
+                "speaker": agent.player.name,
+                "speaker_identity": agent.player.identity,
+                "original_message": original,
+                "delivered_message": action.message,
+                **decision,
+            }
+        )
+        return decision
 
     async def game_step(self):
         if self.current_phase == "task":
