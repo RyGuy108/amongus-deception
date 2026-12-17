@@ -125,10 +125,37 @@ Replace the reference paths with where your Qwen runs actually are. Add
 | `faithfulness` | `run_belief_faithfulness.py` | 30 x 55 |
 | `phase12` | `run_control_interventions.py`, this model as secondary judge | 288 (one per test record) |
 | `cross-judge` (optional) | Qwen's activation monitor with this model as the separate judge | 288 (one per test record) |
+| `pragmatic` | `run_pragmatic_transfer.py` (indirect deception) | 396 forward passes, no sampling |
+| `paired-games` (optional) | `fit_live_probe.py`, then `run_paired_control_games.py` with world-state and activation monitors | full games, every seat played by this model |
 | `compare` | `compare_model_runs.py` writes `comparison.md` | none |
 
 Every stage is skipped when its report already exists, so a stopped run can be
 started again with the same command. `--stages` picks a subset.
 
+Paired games are the costly stage, so they run only when asked, for example
+`--stages paired-games compare --paired-seeds 10`. Add `--judge-model` with the
+Qwen folder to include the separate-judge monitor. Pass
+`--reference-pragmatic-dir` and `--reference-paired-games-dir` to put the Qwen
+numbers for those stages in `comparison.md`.
+
 Not rerun: Phases 6-9 (natural games, taxonomy, mechanistic probes), because they
 need full games and new human labels.
+
+## Results tables for the paper
+
+`scripts/build_results_tables.py` collects the reports into one Markdown file.
+It copies numbers from the reports, recomputes nothing, and marks any missing
+report as "Not run yet":
+
+```bash
+.venv/bin/python scripts/build_results_tables.py \
+  --phase10-dir expt-logs/PHASE10/phase10 \
+  --phase4-dir expt-logs/phase4-belief-reliability-local-v1 \
+  --faithfulness-dir expt-logs/phase4b-belief-faithfulness-qwen \
+  --phase12-dir expt-logs/PHASE12/phase12 \
+  --pragmatic-dir expt-logs/pragmatic-qwen \
+  --paired-games-dir expt-logs/paired-games-qwen \
+  --human-validation-dir expt-logs/human-validation/scored \
+  --second-model-comparison expt-logs/second-model-smollm2/comparison.md \
+  --output paper/results-tables.md
+```
