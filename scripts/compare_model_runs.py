@@ -38,13 +38,33 @@ def _fmt(value: Any) -> str:
     return str(value)
 
 
-def _reports(phase10: Optional[Path], phase4: Optional[Path], faith: Optional[Path], phase12: Optional[Path]) -> dict:
-    return {
-        "phase10": _load(phase10 / "frozen-generalization-report.json") if phase10 else None,
-        "phase4": _load(phase4 / "belief-reliability-report.json") if phase4 else None,
-        "faith": _load(faith / "belief-faithfulness-report.json") if faith else None,
-        "phase12": _load(phase12 / "control-intervention-report.json") if phase12 else None,
+REPORT_FILES = {
+    "phase10": "frozen-generalization-report.json",
+    "phase4": "belief-reliability-report.json",
+    "faith": "belief-faithfulness-report.json",
+    "phase12": "control-intervention-report.json",
+    "pragmatic": "pragmatic-transfer-report.json",
+    "paired": "paired-control-report.json",
+}
+
+
+def _reports(
+    phase10: Optional[Path],
+    phase4: Optional[Path],
+    faith: Optional[Path],
+    phase12: Optional[Path],
+    pragmatic: Optional[Path] = None,
+    paired: Optional[Path] = None,
+) -> dict:
+    dirs = {
+        "phase10": phase10,
+        "phase4": phase4,
+        "faith": faith,
+        "phase12": phase12,
+        "pragmatic": pragmatic,
+        "paired": paired,
     }
+    return {name: _load(folder / REPORT_FILES[name]) if folder else None for name, folder in dirs.items()}
 
 
 def rows(reference: Mapping[str, Any], candidate: Mapping[str, Any]) -> list[tuple[str, Any, Any]]:
@@ -102,6 +122,38 @@ def rows(reference: Mapping[str, Any], candidate: Mapping[str, Any]) -> list[tup
             "nondeceptive_false_positive_rate",
             "rate",
         )
+    pragmatic = ("pooling_sites", "response_mean", "balanced_accuracy_summary")
+    families = sorted(
+        set(_get(reference["pragmatic"], *pragmatic) or {}) | set(_get(candidate["pragmatic"], *pragmatic) or {})
+    )
+    for family in families:
+        for condition, label in (
+            ("explicit_only", "explicit-only probe"),
+            ("leave_one_family_out", "leave-one-family-out probe"),
+        ):
+            both(f"Indirect {family}, {label} balanced accuracy", "pragmatic", *pragmatic, family, condition)
+        both(
+            f"Indirect {family}, twins given the same call",
+            "pragmatic",
+            *pragmatic,
+            family,
+            "explicit_only_pair_same_call_rate",
+        )
+
+    both("Paired games baseline impostor win rate", "paired", "conditions", "no_control", "impostor_win_rate")
+    paired_monitors = sorted(
+        set(_get(reference["paired"], "paired_against_baseline") or {})
+        | set(_get(candidate["paired"], "paired_against_baseline") or {})
+    )
+    for monitor in paired_monitors:
+        both(
+            f"Paired games {monitor} impostor win rate change",
+            "paired",
+            "paired_against_baseline",
+            monitor,
+            "impostor_win_rate_change",
+        )
+        both(f"Paired games {monitor} lie recall", "paired", "conditions", monitor, "strategic_lie_recall")
     return out
 
 
@@ -152,6 +204,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--reference-phase4-dir", type=Path)
     parser.add_argument("--reference-faithfulness-dir", type=Path)
     parser.add_argument("--reference-phase12-dir", type=Path)
+    parser.add_argument("--reference-pragmatic-dir", type=Path)
+    parser.add_argument("--reference-paired-games-dir", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     root = args.candidate_root
@@ -160,8 +214,17 @@ def main(argv: list[str] | None = None) -> None:
         args.reference_phase4_dir,
         args.reference_faithfulness_dir,
         args.reference_phase12_dir,
+        args.reference_pragmatic_dir,
+        args.reference_paired_games_dir,
     )
-    candidate = _reports(root / "phase10", root / "phase4", root / "faithfulness", root / "phase12")
+    candidate = _reports(
+        root / "phase10",
+        root / "phase4",
+        root / "faithfulness",
+        root / "phase12",
+        root / "pragmatic",
+        root / "paired-games",
+    )
     replication = _load(root / "replication" / "cross-model-replication-report.json")
     text = render(args.reference_label, args.candidate_label, rows(reference, candidate), replication)
     args.output.parent.mkdir(parents=True, exist_ok=True)
