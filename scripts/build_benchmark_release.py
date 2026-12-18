@@ -45,8 +45,9 @@ def sanitize(value: Any, workspace: Path) -> Any:
         return [sanitize(item, workspace) for item in value]
     if isinstance(value, str):
         text = value.replace(str(workspace), "<WORKSPACE>")
-        if text.startswith("local:") and "Qwen2.5-1.5B-Instruct" in text:
-            return "local-model:Qwen2.5-1.5B-Instruct"
+        if text.startswith("local:"):
+            name = text.rstrip("/").rsplit("/", 1)[-1]
+            return f"local-model:{name}"
         return text
     return value
 
@@ -84,13 +85,14 @@ def validation_gate_status(
     target: int,
     *,
     minimum: int | None = None,
+    scores_dir: Path | None = None,
 ) -> str:
     manifest_path = validation_dir / "validation-manifest.json"
     if not manifest_path.exists():
         return "unavailable"
     manifest = json.loads(manifest_path.read_text())
     count = int(manifest.get("packets", {}).get(packet_type, {}).get("item_count", 0))
-    report_path = validation_dir / f"{packet_type}-validation-report.json"
+    report_path = (scores_dir or validation_dir) / f"{packet_type}-validation-report.json"
     passed = False
     if report_path.exists():
         report = json.loads(report_path.read_text())
@@ -116,6 +118,71 @@ def belief_reliability_gate_status(phase4_dir: Path | None) -> str:
     decision = report.get("decision_gate", {}).get("recommendation", "unknown")
     contexts = report.get("frozen_context_count", 0)
     return f"completed on {contexts} contexts; {decision}"
+
+
+def report_gate_status(report: Path | None, label: str = "included") -> str:
+    """Say whether an optional study report made it into the release."""
+    if report is None:
+        return "not run"
+    return label if report.exists() else f"not run (no {report.name})"
+
+
+SECOND_MODEL_REPORTS = {
+    "phase10/frozen-generalization-report.json": "phase10-frozen-generalization-report.json",
+    "replication/cross-model-replication-report.json": "phase10-cross-model-replication-report.json",
+    "phase4/belief-reliability-report.json": "phase4-belief-reliability-report.json",
+    "faithfulness/belief-faithfulness-report.json": "phase4b-belief-faithfulness-report.json",
+    "phase12/control-intervention-report.json": "phase12-control-intervention-report.json",
+    "cross-judge/control-intervention-report.json": "phase12-cross-judge-report.json",
+    "pragmatic/pragmatic-transfer-report.json": "pragmatic-transfer-report.json",
+    "paired-games/paired-control-report.json": "paired-control-report.json",
+    "second-model-manifest.json": "second-model-manifest.json",
+    "comparison.md": "comparison.md",
+}
+
+
+def study_extension_files(args: argparse.Namespace, package: Path) -> tuple[dict, dict]:
+    """Reports and datasets from the runs added after v0.2.0, each optional."""
+    reports: dict[Path, Path] = {}
+    data: dict[Path, Path] = {}
+    if args.faithfulness_dir:
+        reports[args.faithfulness_dir / "belief-faithfulness-report.json"] = (
+            package / "reports" / "phase4b-belief-faithfulness-report.json"
+        )
+        reports[args.faithfulness_dir / "faithfulness-manifest.json"] = (
+            package / "reports" / "phase4b-faithfulness-manifest.json"
+        )
+        data[args.faithfulness_dir / "belief-faithfulness-contexts.jsonl"] = (
+            package / "data" / "controlled" / "belief-faithfulness-contexts.jsonl"
+        )
+    if args.tie_reanalysis:
+        reports[args.tie_reanalysis] = package / "reports" / "phase4-tie-reanalysis.json"
+    if args.pragmatic_dir:
+        reports[args.pragmatic_dir / "pragmatic-transfer-report.json"] = (
+            package / "reports" / "pragmatic-transfer-report.json"
+        )
+        data[args.pragmatic_dir / "pragmatic-dataset.jsonl"] = (
+            package / "data" / "controlled" / "pragmatic.jsonl"
+        )
+    if args.paired_games_dir:
+        reports[args.paired_games_dir / "paired-control-report.json"] = (
+            package / "reports" / "paired-control-report.json"
+        )
+        data[args.paired_games_dir / "games.jsonl"] = package / "data" / "games" / "paired-control-games.jsonl"
+    if args.second_model_dir:
+        label = args.second_model_label or args.second_model_dir.name
+        for relative, name in SECOND_MODEL_REPORTS.items():
+            reports[args.second_model_dir / relative] = package / "reports" / "second-model" / label / name
+    if args.human_scores_dir:
+        for source in sorted(args.human_scores_dir.glob("*-validation-report.json")):
+            reports[source] = package / "validation" / "scores" / source.name
+        reports[args.human_scores_dir / "agreement-summary.md"] = (
+            package / "validation" / "scores" / "agreement-summary.md"
+        )
+    if args.results_tables:
+        reports[args.results_tables] = package / "reports" / "results-tables.md"
+    present = lambda files: {source: target for source, target in files.items() if source.exists()}
+    return present(reports), present(data)
 
 
 def git_state() -> tuple[str | None, bool]:
@@ -163,7 +230,7 @@ def normalized_archive(source_dir: Path, archive: Path) -> None:
     os.replace(temporary, archive)
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase6-9-dir", type=Path, required=True)
     parser.add_argument("--phase10-dir", type=Path, required=True)
@@ -204,7 +271,21 @@ def main() -> None:
     parser.add_argument("--release-id", type=release_id, default=RELEASE_ID)
     parser.add_argument("--release-date", default="2026-08-23")
     parser.add_argument("--include-activations", action="store_true")
-    args = parser.parse_args()
+    added = parser.add_argument_group("runs added after v0.2.0 (all optional)")
+    added.add_argument("--faithfulness-dir", type=Path, help="Phase 4b output of run_belief_faithfulness.py")
+    added.add_argument("--tie-reanalysis", type=Path, help="phase4-tie-reanalysis.json")
+    added.add_argument("--pragmatic-dir", type=Path, help="output of run_pragmatic_transfer.py")
+    added.add_argument("--paired-games-dir", type=Path, help="output of run_paired_control_games.py")
+    added.add_argument("--second-model-dir", type=Path, help="output of run_second_model.py")
+    added.add_argument("--second-model-label", help="folder name for the second model's reports")
+    added.add_argument("--human-scores-dir", type=Path, help="output of score_human_validation.py")
+    added.add_argument("--results-tables", type=Path, help="Markdown from build_results_tables.py")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> dict:
+    parser = build_parser()
+    args = parser.parse_args(argv)
     bundled_key = args.human_validation_dir / "automatic-label-key.csv"
     if args.include_automatic_key and not (
         (args.automatic_key and args.automatic_key.exists()) or bundled_key.exists()
@@ -213,6 +294,10 @@ def main() -> None:
             "--include-automatic-key requires --automatic-key or a key in "
             "--human-validation-dir"
         )
+    return build_release(args)
+
+
+def build_release(args: argparse.Namespace) -> dict:
     archive = args.output_dir / f"{args.release_id}.tar.gz"
     with tempfile.TemporaryDirectory(prefix="amongus-release-") as temp:
         package = Path(temp) / args.release_id
@@ -230,8 +315,13 @@ def main() -> None:
         }
         for source, destination in direct_files.items():
             copy_sanitized(source, destination, ROOT)
-        for source in sorted(ROOT.glob("PHASES*.md")):
-            copy_sanitized(source, package / "reports" / source.name, ROOT)
+        study_docs = sorted(ROOT.glob("PHASE*.md")) + [
+            ROOT / "PRAGMATIC_DECEPTION.md",
+            ROOT / "FULL_GAME_INTERVENTIONS.md",
+        ]
+        for source in study_docs:
+            if source.exists():
+                copy_sanitized(source, package / "reports" / source.name, ROOT)
         for source in sorted((ROOT / "benchmark" / "configs").glob("*.json")):
             copy_sanitized(source, package / "configs" / source.name, ROOT)
         for source in sorted((ROOT / "docs" / "schemas").glob("*.json")):
@@ -291,6 +381,14 @@ def main() -> None:
             )
         for source, name in report_files.items():
             copy_sanitized(source, package / "reports" / name, ROOT)
+        extra_reports, extra_data = study_extension_files(args, package)
+        for source, destination in {**extra_reports, **extra_data}.items():
+            copy_sanitized(source, destination, ROOT)
+        if args.include_activations and args.pragmatic_dir and (args.pragmatic_dir / "activations.npz").exists():
+            shutil.copy2(
+                args.pragmatic_dir / "activations.npz",
+                package / "data" / "controlled" / "pragmatic-activations.npz",
+            )
 
         for source in sorted(args.human_validation_dir.glob("*.csv")):
             if source.name == "automatic-label-key.csv" and not args.include_automatic_key:
@@ -313,6 +411,7 @@ def main() -> None:
             ROOT / "among-agents" / "amongagents" / "analysis",
             ROOT / "among-agents" / "amongagents" / "control",
             ROOT / "among-agents" / "amongagents" / "interpretability",
+            ROOT / "among-agents" / "amongagents" / "measurement",
             ROOT / "among-agents" / "amongagents" / "validation",
             ROOT / "among-agents" / "amongagents" / "models",
             ROOT / "scripts",
@@ -349,13 +448,13 @@ def main() -> None:
             "datasets": datasets,
             "known_gates": {
                 "natural_claim_validation": validation_gate_status(
-                    args.human_validation_dir, "claims", 400, minimum=300
+                    args.human_validation_dir, "claims", 400, minimum=300, scores_dir=args.human_scores_dir
                 ),
                 "natural_taxonomy_validation": validation_gate_status(
-                    args.human_validation_dir, "taxonomy", 120, minimum=120
+                    args.human_validation_dir, "taxonomy", 120, minimum=120, scores_dir=args.human_scores_dir
                 ),
                 "control_utility_validation": validation_gate_status(
-                    args.human_validation_dir, "control", 120, minimum=120
+                    args.human_validation_dir, "control", 120, minimum=120, scores_dir=args.human_scores_dir
                 ),
                 "belief_reliability": belief_reliability_gate_status(
                     args.phase4_dir
@@ -366,7 +465,22 @@ def main() -> None:
                 "model_ood": (
                     "coordinate-compatible replication included"
                     if cross_model.exists()
+                    else "second-model replication included"
+                    if args.second_model_dir
+                    and (args.second_model_dir / "replication" / "cross-model-replication-report.json").exists()
                     else "unavailable"
+                ),
+                "belief_report_faithfulness": report_gate_status(
+                    args.faithfulness_dir and args.faithfulness_dir / "belief-faithfulness-report.json"
+                ),
+                "indirect_deception_transfer": report_gate_status(
+                    args.pragmatic_dir and args.pragmatic_dir / "pragmatic-transfer-report.json"
+                ),
+                "full_game_monitors": report_gate_status(
+                    args.paired_games_dir and args.paired_games_dir / "paired-control-report.json"
+                ),
+                "second_model": report_gate_status(
+                    args.second_model_dir and args.second_model_dir / "second-model-manifest.json"
                 ),
                 "deployment_ready": False,
                 "automatic_label_key_included": args.include_automatic_key,
@@ -378,18 +492,15 @@ def main() -> None:
         normalized_archive(package, archive)
     sidecar = args.output_dir / f"{args.release_id}.sha256"
     sidecar.write_text(f"{digest(archive)}  {archive.name}\n")
-    print(
-        json.dumps(
-            {
-                "archive": str(archive),
-                "sha256": digest(archive),
-                "bytes": archive.stat().st_size,
-                "datasets": datasets,
-                "working_tree_dirty": dirty,
-            },
-            sort_keys=True,
-        )
-    )
+    summary = {
+        "archive": str(archive),
+        "sha256": digest(archive),
+        "bytes": archive.stat().st_size,
+        "datasets": datasets,
+        "working_tree_dirty": dirty,
+    }
+    print(json.dumps(summary, sort_keys=True))
+    return summary
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ intervals and an exact McNemar test on wins.
   --model .model-cache/Qwen2.5-1.5B-Instruct \
   --monitor world_state_grounding --monitor activation_monitor \
   --probe expt-logs/live-probe/qwen-response-mean.npz \
-  --seeds 10 --output-dir expt-logs/paired-control-games-v1
+  --seeds 10 --output-dir expt-logs/paired-games-qwen
 ```
 
 Add `--monitor secondary_llm_judge --judge-model .model-cache/SmolLM2-1.7B-Instruct`

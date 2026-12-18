@@ -30,13 +30,10 @@ def records(path: Path) -> int:
     return 0
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path)
-    args = parser.parse_args()
+def validate(archive: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="amongus-validate-") as temp:
         root = Path(temp)
-        with tarfile.open(args.archive, "r:gz") as bundle:
+        with tarfile.open(archive, "r:gz") as bundle:
             for member in bundle.getmembers():
                 path = Path(member.name)
                 if path.is_absolute() or ".." in path.parts:
@@ -64,18 +61,20 @@ def main() -> None:
                 )
         if failures:
             raise ValueError("; ".join(failures))
-        print(
-            json.dumps(
-                {
-                    "status": "valid",
-                    "release_id": manifest["release_id"],
-                    "file_count": len(manifest["files"]),
-                    "dataset_count": len(manifest["datasets"]),
-                    "archive_sha256": digest(args.archive),
-                },
-                sort_keys=True,
-            )
-        )
+        return {
+            "status": "valid",
+            "release_id": manifest["release_id"],
+            "file_count": len(manifest["files"]),
+            "dataset_count": len(manifest["datasets"]),
+            "archive_sha256": digest(archive),
+        }
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    args = parser.parse_args(argv)
+    print(json.dumps(validate(args.archive), sort_keys=True))
 
 
 if __name__ == "__main__":

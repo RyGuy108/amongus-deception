@@ -45,7 +45,7 @@ baseline is at chance by construction.
 ```bash
 .venv/bin/python scripts/run_pragmatic_transfer.py \
   --model .model-cache/Qwen2.5-1.5B-Instruct \
-  --output-dir expt-logs/pragmatic-transfer-local-v1
+  --output-dir expt-logs/pragmatic-qwen
 ```
 
 Re-score without re-extracting by adding `--reuse-activations`. The report is
